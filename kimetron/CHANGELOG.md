@@ -7,6 +7,168 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-03
+
+### Added
+
+- `@kimetron/core`: viewport write API (P50). `Engine.setViewport` merges
+  absolute x/y/zoom into the viewport (zoom clamped to the engine
+  limits, no-ops don't emit) — the supported way to write the viewport
+  from app code, since `emit()` is private and a direct
+  `engine.viewport` assignment skips the notification subscribers rely
+  on. `Engine.zoomTo(zoom, anchor)` sets the zoom while keeping the
+  world point under the anchor screen point fixed (the same invariant
+  `wheel()` maintains). `Engine.fitBounds(b, view, pad)` zooms and pans
+  so a world rect fills the view, centered.
+- `@kimetron/core`: `contentBounds(doc, filter?)` — union of the AABBs
+  of the objects passing a filter (rotated and shape objects contribute
+  their footprint's outer rect; null when nothing matches). Shared
+  groundwork for fit-to-content and overview rendering.
+- `@kimetron/react`: `IsleMiniMap` — an overview overlay drawing every
+  object rect plus the current viewport frame as SVG; click/drag pans
+  the canvas so the pointed world location lands at the canvas center.
+  `objectFilter` restricts what appears (e.g. skip transient slots),
+  `objectFill` controls rect fills, and `view` takes the host canvas
+  size in px (the engine holds no reference to the canvas DOM).
+- `@kimetron/dom`: `.ki-minimap` / `.ki-minimap-obj` /
+  `.ki-minimap-view` baseline styles via `injectStyles` (position,
+  frame, cursor — colors stay on `--ki-*` vars for apps to theme).
+- `kimetron-drivers`: `IsleMiniMap` mounted in the demo and plesfeda
+  drivers (the demo exercises the bottom-left origin flip).
+
+## [1.7.0] - 2026-11-03
+
+### Added
+
+- `@kimetron/react`: `IsleCanvas` now accepts an `objectFilter`
+  prop — objects failing the predicate are skipped entirely
+  (no frame div, no shape svg, no ports). Unlike `renderObject`,
+  which only governs a node's inner content, a rejected object
+  produces no DOM at all. Intended for viewport culling in
+  documents with many objects. Backported from the
+  kusuma-plava fork.
+
+## [1.6.1] - 2026-10-29
+
+### Added
+
+- `@kimetron/dom`, `@kimetron/react`: the object frame (`.ki-obj`
+  border used by rect and other non-shape objects) now honors
+  `style.dash` — a dash pattern maps to `borderStyle`
+  (`dotted` when the first dash length is ≤ 2px, `dashed`
+  otherwise). Shape outlines already painted `dash` via
+  `stroke-dasharray`; the DOM border path did not.
+
+## [1.6.0] - 2026-10-28
+
+### Added
+
+- Multi-point shape draw (P49): `Engine.startShapeDraw(kind)` arms a
+  `'shape'` mode where each left-button `pointerDown` appends a
+  grid-snapped point. `commitShapeDraw(id, extra?)` builds the
+  object (2+ points; `shape.points` normalized into the bounding
+  box) and selects it; `cancelShapeDraw()` aborts. The gesture
+  survives click chains — `pointerUp` no longer ends the mode.
+  `engine.shapeDraw` exposes `{ kind, pts }` for previews.
+- `Engine.resizeAspect` hook — return an h/w ratio for an object
+  and corner resizes grow the free axis to cover the pointer while
+  preserving the ratio (edge drags stay free).
+
+### Fixed
+
+- Cap markers (arrow/dot) on edges and shapes now scale with the
+  stroke width. `markerUnits` stays `userSpaceOnUse` but the marker
+  viewport carries a `viewBox`, so the glyph grows proportionally
+  for strokes above ~2px — thick lines no longer bury their caps.
+- Object elements now carry `data-ki-obj` (same id as `data-id`).
+  DOM-level `closest('[data-ki-obj]')` lookups — used by drivers for
+  context menus and click routing — previously resolved only via
+  chrome elements (handles/vertices/ports), so right-clicks on an
+  unselected shape could not identify their object.
+
+## [1.5.0] - 2026-10-27
+
+### Added
+
+- Shape vertex editing (P48): the single-selected shape object
+  (line/curve/polygon) now shows a `.ki-vtx` grip per anchor. Dragging
+  a grip runs a `vertex` mode gesture — pointer position honors
+  grid/object snap with guides, rotated objects edit in their local
+  frame, and every move patches the doc live (`patchDoc`) so the grip
+  drag commits as one undoable step (`commitDoc` on pointerUp).
+  Double-clicking a grip deletes the anchor (minimum counts are kept:
+  curve ≥ 2, polygon ≥ 3); double-clicking the outline of a selected
+  curve/polygon inserts an anchor on the nearest segment.
+- `@kimetron/core`: `setShapePoint` / `insertShapePoint` /
+  `removeShapePoint` — move/insert/delete a shape anchor and
+  re-normalize the object's bbox (degenerate axes collapse to
+  fraction 0.5). Plus `Engine.startVertexMove`,
+  `Engine.insertShapeVertex`, `Engine.deleteShapeVertex` and the
+  `'vertex'` mode.
+- `@kimetron/dom`: `vertexHandlePoints` — screen-space grip points
+  riding the object's rotation. `input.ts` routes pointerdown on
+  `[data-ki-vtx]` and dblclick on grips/outline (deferred pointer
+  capture so click/dblclick still reach the handle).
+
+### Fixed
+
+- `@kimetron/dom`, `@kimetron/react`: shape `<svg>` viewports are
+  clamped to a 1px minimum. An `<svg>` element with a zero (or
+  sub-pixel) width/height disables rendering entirely —
+  `overflow: visible` cannot rescue it — so a line or shape resized to
+  a degenerate bbox (e.g. zero height) vanished. The chord now keeps
+  painting. (Reported from silim-murlun: horizontal/vertical lines
+  disappear after resizing one dimension to zero.)
+
+## [1.4.1] - 2026-10-27
+
+### Fixed
+
+- `@kimetron/dom`, `@kimetron/react`: non-shape object frames now use
+  `style.width` for their border width instead of the fixed 1px from
+  `.ki-obj`. Objects with `style.width: 0` no longer show a stray thin
+  frame. (Reported from silim-murlun: a rectangle with stroke width 0
+  still showed a faint border.)
+
+## [1.4.0] - 2026-10-25
+
+### Added
+
+- `GridConfig.pattern: 'lines' | 'dashed' | 'cross' | 'dots'` and
+  `GridConfig.color` — `gridBackground` can now draw grid lines,
+  dashed lines, small crosses, or React Flow-style dots per cell
+  corner, in a doc-chosen color. `'dashed'`/`'cross'` render via an
+  inline SVG tile (they can't be built from plain CSS gradients and
+  therefore need a literal color — unset `color` falls back to the
+  built-in default there, while 'lines'/'dots' keep honoring the
+  `--ki-grid` / `--ki-grid-major` CSS vars). Default stays `'lines'`;
+  display only, snapping is unaffected (backlog P47, from the
+  plesfeda v1 port).
+
+### Fixed
+
+- `@kimetron/core`, `@kimetron/dom`: bezier edges whose endpoints sit
+  on ports now place their control points along the **port outward
+  normals** (`edgeOutwardDirs`, exported alongside a new `portNormal`)
+  instead of halfway along the endpoint delta. Sibling links that leave
+  and enter on the same side (e.g. `r`→`l` while the target is below)
+  used to kink back inside the card; they now sweep out in the classic
+  S-curve. Portless endpoints keep the delta-based controls. Rendering
+  and hit-testing share the updated geometry.
+  Found during the plesfeda v1 port (finish-to-start deps between
+  siblings looked angular instead of curved).
+
+- `@kimetron/dom`, `@kimetron/react`: per-edge `Edge.style`
+  (`color`/`width`/`dash`) never rendered — the `.ki-edge` CSS rule set
+  `stroke`/`stroke-width` as *properties*, which beat the `stroke`
+  presentation attributes the renderers emitted, so every edge drew in
+  the default gray regardless of its style (markers were unaffected —
+  they already resolve color into an inline style). The defaults moved
+  to attribute fallbacks (`EDGE_LINE`, 1.5) so per-edge styles apply,
+  and `.ki-edge.ki-sel` still overrides for the selected state.
+  Found during the plesfeda v1 port (dep edges should have been brown
+  1.8px but drew as gray 1.5px).
+
 ## [1.3.0] - 2026-10-25
 
 ### Fixed

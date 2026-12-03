@@ -7,14 +7,17 @@ import {
   edgeEndpoints,
   edgeOutwardDirs,
   endpointPos,
+  insertShapePoint as docInsertShapePoint,
   moveObjects,
   removeEdges,
   removeObjects,
+  removeShapePoint as docRemoveShapePoint,
   reorderObjects,
   renderOrder,
   resizeObject,
   retargetEdge,
   rotateObject,
+  setShapePoint,
   type ZOrder,
 } from './doc'
 import { distToGeom, distToSegment, edgeGeom } from './edge'
@@ -30,7 +33,7 @@ import {
   screenToWorld,
   worldToScreen,
 } from './geometry'
-import { footprintOf, hitObject, shapeSnapPoints } from './shape'
+import { footprintOf, hitObject, isShapeKind, shapeAnchors, shapeSnapPoints } from './shape'
 import type { Doc, Edge, EdgeEndpoint, EdgeRoute, GridConfig, Origin, Pt, Rect, Unit, Viewport, WorldConfig, WorldObject } from './types'
 import { formatScale, unitToPx } from './units'
 
@@ -43,6 +46,8 @@ export type Mode =
   | 'connect'
   | 'rotate'
   | 'bend'
+  | 'vertex'
+  | 'shape'
 
 export interface PointerOpts {
   button?: number
@@ -134,6 +139,14 @@ export class Engine {
   /** Optional exception hook — return true to allow a pair of solids
       to overlap (e.g. a door object placed on a wall). */
   canOverlap?: (a: WorldObject, b: WorldObject) => boolean
+  /** Optional hook — aspect ratio (h/w) the resize gesture must hold
+      for `o` (e.g. a locked image). Corner drags grow to cover the
+      pointer while preserving the ratio; edge drags stay free. */
+  resizeAspect?: (o: WorldObject) => number | null
+  /** In-progress shape-draw gesture (P49): the driver picked a shape
+      tool and each click appends a snapped point. `commitShapeDraw`
+      turns the chain into an object; `cancelShapeDraw` discards it. */
+  shapeDraw: { kind: string; pts: Pt[] } | null = null
   /** True while the drag/resize hover position illegally overlaps a solid. */
   dragInvalid = false
   /** Extra snap candidates injected by the app (page frames, guides). */
@@ -157,6 +170,10 @@ export class Engine {
       topmost first). Lets apps deprioritize background linework
       without removing it from hit-testing entirely. */
   hitPriority?: (o: WorldObject) => number
+  /** In-progress vertex gesture: target object + anchor index. The doc
+      is patched live via `patchDoc` (renders follow immediately) and
+      folded into one undo step by `commitDoc` on pointerUp. */
+  vertex: { id: string; index: number } | null = null
   /** In-progress rotate gesture preview: target id and live angle (deg). */
   rotate: { id: string; deg: number } | null = null
   /** Angle snap for the rotate gesture while `pointerMove`'s
@@ -271,6 +288,66 @@ export class Engine {
       zoom: 1,
     }
     this.emit()
+  }
+
+  /** Merge `vp` into the viewport — the supported way to set absolute
+      x/y/zoom from app code (assigning `engine.viewport` directly works
+      but skips the emit subscribers rely on). Zoom clamps to the engine
+      limits; a no-op change emits nothing. */
+  setViewport(vp: Partial<Viewport>): void {
+    const next: Viewport = {
+      x: vp.x ?? this.viewport.x,
+      y: vp.y ?? this.viewport.y,
+      zoom: Math.min(
+        ZOOM_MAX,
+        Math.max(ZOOM_MIN, vp.zoom ?? this.viewport.zoom),
+      ),
+    }
+    if (
+      next.x === this.viewport.x &&
+      next.y === this.viewport.y &&
+      next.zoom === this.viewport.zoom
+    )
+      return
+    this.viewport = next
+    this.emit()
+  }
+
+  /** Set the zoom while keeping the world point under `anchor`
+      (screen px) fixed — the same invariant `wheel()` maintains. */
+  zoomTo(zoom: number, anchor: Pt): void {
+    const z = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom))
+    if (z === this.viewport.zoom) return
+    const w = this.screenToWorld(anchor)
+    const u = unitToPx(this.doc.units) * z
+    this.setViewport({
+      zoom: z,
+      x: anchor.x - w.x * u,
+      y:
+        this.doc.origin === 'top-left'
+          ? anchor.y - w.y * u
+          : anchor.y + w.y * u,
+    })
+  }
+
+  /** Zoom and pan so world rect `b` fills `view` (screen px), centered. */
+  fitBounds(b: Rect, view: { w: number; h: number }, pad = 0.9): void {
+    if (b.w <= 0 || b.h <= 0 || view.w <= 0 || view.h <= 0) return
+    const zoom = Math.min(
+      ZOOM_MAX,
+      Math.max(ZOOM_MIN, Math.min(view.w / b.w, view.h / b.h) * pad),
+    )
+    const u = unitToPx(this.doc.units) * zoom
+    const cx = b.x + b.w / 2
+    const cy = b.y + b.h / 2
+    this.setViewport({
+      zoom,
+      x: view.w / 2 - cx * u,
+      y:
+        this.doc.origin === 'top-left'
+          ? view.h / 2 - cy * u
+          : view.h / 2 + cy * u,
+    })
   }
 
   // --- document ops ---
@@ -672,6 +749,116 @@ export class Engine {
     this.cursorWorld = this.screenToWorld(pt)
   }
 
+  /** Begin a vertex gesture — drag anchor `index` of a shape-kind
+      object. Each move patches the doc live; pointerUp commits once. */
+  startVertexMove(pt: Pt, objId: string, index: number): void {
+    const o = this.objById(objId)
+    if (!o || o.locked || !isShapeKind(o.kind)) return
+    if (index < 0 || index >= shapeAnchors(o).length) return
+    this.mode = 'vertex'
+    this.vertex = { id: objId, index }
+    this.cursorWorld = this.screenToWorld(pt)
+  }
+
+  /** Insert a vertex into the single-selected curve/polygon at the
+      nearest anchor segment to `pt` (screen px). Returns false when
+      no eligible shape is selected or the point is off the outline. */
+  insertShapeVertex(pt: Pt): boolean {
+    if (this.selectedIds.size !== 1) return false
+    const o = this.objById([...this.selectedIds][0])
+    if (!o || o.locked) return false
+    if (o.kind !== 'curve' && o.kind !== 'polygon') return false
+    const anchors = shapeAnchors(o)
+    if (anchors.length < 2) return false
+    const w = this.screenToWorld(pt)
+    const lp = o.rot ? invRotPt(w, objCenter(o), o.rot) : w
+    const wp = anchors.map((p) => objPoint(o, p.fx, p.fy))
+    const n = o.kind === 'polygon' ? wp.length : wp.length - 1
+    const tol = HIT_TOL_PX / (unitToPx(this.doc.units) * this.viewport.zoom)
+    let seg = -1
+    let bd = tol
+    for (let i = 0; i < n; i++) {
+      const d = distToSegment(lp, wp[i], wp[(i + 1) % wp.length])
+      if (d <= bd) {
+        bd = d
+        seg = i
+      }
+    }
+    if (seg < 0) return false
+    const next = docInsertShapePoint(this.doc, o.id, seg, lp)
+    if (next === this.doc) return false
+    this.doc = next
+    this.emitDoc()
+    return true
+  }
+
+  /** Delete anchor `index` of a shape object — respects the minimum
+      anchor counts enforced by `removeShapePoint`. */
+  deleteShapeVertex(id: string, index: number): void {
+    const next = docRemoveShapePoint(this.doc, id, index)
+    if (next === this.doc) return
+    this.doc = next
+    this.emitDoc()
+  }
+
+  /** Begin a multi-point shape gesture (P49). While `mode==='shape'`
+      every left-button pointerDown appends a grid-snapped point —
+      call `commitShapeDraw(id)` on Enter/dblclick to build the
+      object, or `cancelShapeDraw` on Esc. */
+  startShapeDraw(kind = 'curve'): void {
+    this.mode = 'shape'
+    this.shapeDraw = { kind, pts: [] }
+    this.emit()
+  }
+
+  /** Finish the multi-point gesture: build the shape object under
+      `id` (extra fields merged over the generated geometry), add it
+      to the doc, and select it. Returns the created object, or null
+      when fewer than two points were placed (gesture discarded). */
+  commitShapeDraw(id: string, extra: Partial<WorldObject> = {}): WorldObject | null {
+    const d = this.shapeDraw
+    this.mode = 'idle'
+    this.shapeDraw = null
+    if (!d || d.pts.length < 2) {
+      this.emit()
+      return null
+    }
+    const x0 = Math.min(...d.pts.map((p) => p.x))
+    const x1 = Math.max(...d.pts.map((p) => p.x))
+    const y0 = Math.min(...d.pts.map((p) => p.y))
+    const y1 = Math.max(...d.pts.map((p) => p.y))
+    const w = Math.max(x1 - x0, MIN_SIZE)
+    const h = Math.max(y1 - y0, MIN_SIZE)
+    const clamp01 = (v: number) => Math.min(1, Math.max(0, v))
+    const o: WorldObject = {
+      ...extra,
+      id,
+      kind: d.kind,
+      x: x0,
+      y: y0,
+      w,
+      h,
+      shape: {
+        points: d.pts.map((p) => ({
+          fx: clamp01((p.x - x0) / w),
+          fy: clamp01((p.y - y0) / h),
+        })),
+      },
+    }
+    this.doc = addObject(this.doc, o)
+    this.emitDoc()
+    this.setSelection([id])
+    return o
+  }
+
+  /** Abort the in-progress multi-point gesture. */
+  cancelShapeDraw(): void {
+    if (!this.shapeDraw) return
+    this.mode = 'idle'
+    this.shapeDraw = null
+    this.emit()
+  }
+
   /** Begin a connect gesture from a port (or object center if port omitted).
       If `rewireEdge` returns an existing edge for the grabbed endpoint, the
       gesture rewires that edge instead of creating a new one. */
@@ -789,6 +976,26 @@ export class Engine {
     this.start = pt
     this.startWorld = this.screenToWorld(pt)
     this.cursorWorld = this.startWorld
+
+    if (this.mode === 'shape' && this.shapeDraw) {
+      if (opts.button === undefined || opts.button === 0) {
+        const g = this.doc.grid
+        const w = this.startWorld
+        const sp =
+          g.snap && g.size > 0
+            ? {
+                x: Math.round(w.x / g.size) * g.size,
+                y: Math.round(w.y / g.size) * g.size,
+              }
+            : w
+        const last = this.shapeDraw.pts[this.shapeDraw.pts.length - 1]
+        if (!last || Math.hypot(sp.x - last.x, sp.y - last.y) > 1e-6) {
+          this.shapeDraw.pts.push(sp)
+        }
+      }
+      this.emit()
+      return
+    }
 
     if (opts.button === 1) {
       this.mode = 'pan'
@@ -1014,6 +1221,22 @@ export class Engine {
         r.h = Math.max(Math.abs(y1 - lp.y), MIN_SIZE)
       }
       this.resize = { id: this.resizeId, rect: r }
+      // aspect lock (resizeAspect hook): corner drags grow the free
+      // axis to cover the pointer while holding h/w
+      const ro = this.objById(this.resizeId)
+      const ar = ro ? this.resizeAspect?.(ro) : undefined
+      if (ar && ar > 0 && dir.x !== 0 && dir.y !== 0) {
+        if (r.w * ar >= r.h) {
+          const dh = r.w * ar - r.h
+          r.h += dh
+          if (dir.y < 0) r.y -= dh
+        } else {
+          const dw = r.h / ar - r.w
+          r.w += dw
+          if (dir.x < 0) r.x -= dw
+        }
+        this.resize = { id: this.resizeId, rect: r }
+      }
       if (this.collisionMode !== 'none') {
         const mover = this.objById(this.resizeId)
         this.dragInvalid =
@@ -1021,6 +1244,41 @@ export class Engine {
           this.blockedBySolid({ ...mover, ...r }, new Set([this.resizeId]))
       }
       this.emit()
+      return
+    }
+
+    if (this.mode === 'vertex' && this.vertex) {
+      const g = this.doc.grid
+      const tol = SNAP_TOL_PX / (unitToPx(this.doc.units) * this.viewport.zoom)
+      const { xs, ys } = this.snapObjects
+        ? this.snapTargets(new Set([this.vertex.id]))
+        : { xs: [], ys: [] }
+      this.guides = []
+      let wx = w.x
+      let wy = w.y
+      const sx = nearest(w.x, xs, tol)
+      if (sx !== null) {
+        wx = sx
+        this.guides.push({ axis: 'x', at: sx })
+      } else if (g.snap && g.size > 0) {
+        wx = Math.round(w.x / g.size) * g.size
+      }
+      const sy = nearest(w.y, ys, tol)
+      if (sy !== null) {
+        wy = sy
+        this.guides.push({ axis: 'y', at: sy })
+      } else if (g.snap && g.size > 0) {
+        wy = Math.round(w.y / g.size) * g.size
+      }
+      const o = this.objById(this.vertex.id)
+      if (o) {
+        // rotated objects edit in their local frame — inverse-rotate
+        // the (snapped) pointer about the current center
+        const lp = o.rot
+          ? invRotPt({ x: wx, y: wy }, objCenter(o), o.rot)
+          : { x: wx, y: wy }
+        this.patchDoc(setShapePoint(this.doc, o.id, this.vertex.index, lp))
+      }
       return
     }
 
@@ -1099,6 +1357,11 @@ export class Engine {
   }
 
   pointerUp(): void {
+    // multi-point draw survives clicks — only commit/cancel ends it
+    if (this.mode === 'shape') {
+      this.emit()
+      return
+    }
     const blocked = this.collisionMode === 'reject' && this.dragInvalid
     if (this.mode === 'drag' && this.dragDelta && !blocked) {
       const { x: dx, y: dy } = this.dragDelta
@@ -1180,6 +1443,10 @@ export class Engine {
         this.emitDoc()
       }
     }
+    if (this.mode === 'vertex' && this.vertex) {
+      // folds the live patchDoc edits into one undoable commit
+      this.commitDoc()
+    }
     this.mode = 'idle'
     this.dragDelta = null
     this.dragIds = []
@@ -1190,6 +1457,7 @@ export class Engine {
     this.resize = null
     this.resizeId = null
     this.resizeOrig = null
+    this.vertex = null
     this.marquee = null
     this.rotate = null
     this.rotateId = null

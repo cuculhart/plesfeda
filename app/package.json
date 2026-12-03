@@ -1,7 +1,7 @@
 {
   "name": "plesfeda-app",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,9 +10,9 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@kimetron/core": "1.4.0",
-    "@kimetron/dom": "1.4.0",
-    "@kimetron/react": "1.4.0",
+    "@kimetron/core": "1.8.0",
+    "@kimetron/dom": "1.8.0",
+    "@kimetron/react": "1.8.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0"
   },

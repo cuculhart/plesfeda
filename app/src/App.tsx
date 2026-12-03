@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { contentBounds } from '@kimetron/core'
 import type { WorldObject } from '@kimetron/core'
-import { IsleCanvas, useEngine } from '@kimetron/react'
+import {
+	IsleCanvas,
+	IsleMiniMap,
+	useEngine,
+	useEngineVersion,
+} from '@kimetron/react'
 import { BoardCtx, type BoardActions, type Unit } from './board-context'
 import { buildDoc, taskAt } from './doc'
 import { makeT, type Lang } from './i18n'
@@ -32,7 +38,7 @@ import {
 	toTsv,
 } from './export'
 
-const APP_VERSION = '1.0.0'
+const APP_VERSION = '1.1.0'
 
 type Theme = 'system' | 'light' | 'quiet' | 'dark'
 type ResolvedTheme = Exclude<Theme, 'system'>
@@ -162,6 +168,21 @@ export default function App() {
 		// RF dots: 20px gap, 1px radius — kimetron P47 grid.pattern
 		grid: { size: 20, snap: false, pattern: 'dots' },
 	})
+	useEngineVersion(engine)
+
+	// canvas element size — IsleMiniMap needs it for the viewport frame
+	const wrapRef = useRef<HTMLDivElement>(null)
+	const [viewSize, setViewSize] = useState({ w: 0, h: 0 })
+	useEffect(() => {
+		const el = wrapRef.current
+		if (!el) return
+		const ro = new ResizeObserver(() => {
+			const r = el.getBoundingClientRect()
+			setViewSize({ w: r.width, h: r.height })
+		})
+		ro.observe(el)
+		return () => ro.disconnect()
+	}, [])
 	const [gridPattern, setGridPattern] = useState<GridPattern>(
 		() => loadUi().gridPattern ?? 'dots',
 	)
@@ -173,6 +194,7 @@ export default function App() {
 	const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
 	const [deleteIds, setDeleteIds] = useState<string[] | null>(null)
 	const [depPending, setDepPending] = useState<string | null>(null)
+	const [memoId, setMemoId] = useState<string | null>(null)
 	const [selDep, setSelDep] = useState<string | null>(null)
 	const [depDel, setDepDel] = useState<string | null>(null)
 	const [showSettings, setShowSettings] = useState(false)
@@ -253,7 +275,8 @@ export default function App() {
 		}
 		if (editingParent && !ids.has(editingParent)) setEditingParent(null)
 		if (depPending && !ids.has(depPending)) setDepPending(null)
-	}, [tasks, deleteIds, editingParent, depPending])
+		if (memoId && !ids.has(memoId)) setMemoId(null)
+	}, [tasks, deleteIds, editingParent, depPending, memoId])
 
 	useEffect(() => {
 		localStorage.setItem(
@@ -361,6 +384,7 @@ export default function App() {
 			},
 			deactivateSlot: () => setEditingParent(null),
 			requestDelete: (id) => requestDeleteIds([id]),
+			openMemo: (id) => setMemoId(id),
 			pickDep: (id) => {
 				if (depPending && id !== depPending) addDep(depPending, id)
 			},
@@ -502,6 +526,7 @@ export default function App() {
 			el.closest('[data-ki-obj]') ||
 			el.closest('.toolbar') ||
 			el.closest('.modal') ||
+			el.closest('.minimap') ||
 			el.closest('input,button,select,textarea')
 		)
 			return
@@ -533,7 +558,8 @@ export default function App() {
 			const tag = (e.target as HTMLElement).tagName
 			if (tag === 'INPUT' || tag === 'TEXTAREA') return
 			if (e.key === 'Escape') {
-				if (depDel) setDepDel(null)
+				if (memoId) setMemoId(null)
+				else if (depDel) setDepDel(null)
 				else if (deleteIds) setDeleteIds(null)
 				else if (showClear) setShowClear(false)
 				else if (ganttDlg) setGanttDlg(false)
@@ -564,6 +590,7 @@ export default function App() {
 		[
 			selectedIds,
 			selDep,
+			memoId,
 			depDel,
 			deleteIds,
 			showClear,
@@ -616,6 +643,18 @@ export default function App() {
 		[tasks, sched, ganttCfg, unit],
 	)
 
+	const memoRef = useRef<HTMLTextAreaElement>(null)
+	const saveMemo = useCallback(() => {
+		if (!memoId) return
+		const v = memoRef.current?.value ?? ''
+		commit(
+			tasks.map((x) =>
+				x.id === memoId ? { ...x, memo: v || undefined } : x,
+			),
+		)
+		setMemoId(null)
+	}, [memoId, tasks, commit])
+
 	const fileRef = useRef<HTMLInputElement>(null)
 	const openFile = useCallback(
 		(e: React.ChangeEvent<HTMLInputElement>) => {
@@ -659,6 +698,25 @@ export default function App() {
 
 	const singleId =
 		selectedIds.size === 1 ? [...selectedIds][0]! : null
+
+	// zoom UI — the canvas center stays put under zoomTo
+	const viewCenter = useCallback(
+		() => ({ x: viewSize.w / 2, y: viewSize.h / 2 }),
+		[viewSize],
+	)
+	const zoomBy = useCallback(
+		(f: number) =>
+			engine.zoomTo(engine.viewport.zoom * f, viewCenter()),
+		[engine, viewCenter],
+	)
+	const zoomFit = useCallback(() => {
+		const b = contentBounds(engine.doc, (o) => o.kind === 'task')
+		if (b) engine.fitBounds(b, viewSize)
+	}, [engine, viewSize])
+	const zoomReset = useCallback(
+		() => engine.zoomTo(1, viewCenter()),
+		[engine, viewCenter],
+	)
 
 	const appStyle = {
 		...(colors.nodeFill && { '--node-fill': colors.nodeFill }),
@@ -714,13 +772,31 @@ export default function App() {
 				onDoubleClick={onDoubleClick}
 				tabIndex={-1}
 			>
-				<IsleCanvas
-					engine={engine}
-					renderObject={renderObject}
-					onDocChange={onDocChange}
-					onSelectionChange={onSelectionChange}
-					style={{ position: 'absolute', inset: 0 }}
-				/>
+				<div ref={wrapRef} style={{ position: 'absolute', inset: 0 }}>
+					<IsleCanvas
+						engine={engine}
+						renderObject={renderObject}
+						onDocChange={onDocChange}
+						onSelectionChange={onSelectionChange}
+						style={{ position: 'absolute', inset: 0 }}
+					/>
+					<div className="minimap">
+						<div className="minimap-zoom">
+							<button onClick={() => zoomBy(0.8)}>−</button>
+							<span className="minimap-pct">
+								{Math.round(engine.viewport.zoom * 100)}%
+							</span>
+							<button onClick={() => zoomBy(1.25)}>＋</button>
+							<button onClick={zoomFit}>{t('Fit')}</button>
+							<button onClick={zoomReset}>100%</button>
+						</div>
+						<IsleMiniMap
+							engine={engine}
+							view={viewSize}
+							objectFilter={(o) => o.kind === 'task'}
+						/>
+					</div>
+				</div>
 
 				<div className="toolbar">
 					<div className="brand">
@@ -865,6 +941,36 @@ export default function App() {
 									{t('Delete subtree')}
 								</button>
 								<button onClick={() => setDeleteIds(null)}>
+									{t('Cancel')}
+								</button>
+							</div>
+						</div>
+					</div>
+				)}
+
+				{memoId && (
+					<div className="modal-back" onClick={() => setMemoId(null)}>
+						<div
+							className="modal memo"
+							onClick={(e) => e.stopPropagation()}
+						>
+							<h2>{tasks.find((x) => x.id === memoId)?.name || t('task')}</h2>
+							<textarea
+								ref={memoRef}
+								className="memo-text"
+								autoFocus
+								defaultValue={
+									tasks.find((x) => x.id === memoId)?.memo ?? ''
+								}
+								onKeyDown={(e) => {
+									if (e.key === 'Escape') setMemoId(null)
+									if (e.key === 'Enter' && (e.ctrlKey || e.metaKey))
+										saveMemo()
+								}}
+							/>
+							<div className="modal-actions">
+								<button onClick={saveMemo}>{t('Save')}</button>
+								<button onClick={() => setMemoId(null)}>
 									{t('Cancel')}
 								</button>
 							</div>

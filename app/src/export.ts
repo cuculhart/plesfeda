@@ -154,6 +154,7 @@ const HEADER = [
 	'Progress',
 	'ActualStart',
 	'ActualFinish',
+	'Notes',
 ]
 
 export function exportRows(
@@ -188,6 +189,7 @@ export function exportRows(
 				'',
 				'',
 				'',
+				task.memo ?? '',
 			]
 		}),
 	]

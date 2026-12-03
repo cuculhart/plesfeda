@@ -8,6 +8,8 @@ export type Task = {
 	open?: boolean
 	/** finish-to-start predecessors: this task can start after each dep finishes */
 	deps?: string[]
+	/** free-form note (multiline); undefined = no memo */
+	memo?: string
 }
 
 /** Max children per task — a safety rail, not a methodology limit */
@@ -167,6 +169,8 @@ export function sanitizeTasks(raw: unknown): Task[] | null {
 						),
 					]
 				: undefined,
+			memo:
+				typeof o.memo === 'string' && o.memo ? o.memo : undefined,
 		})
 	}
 

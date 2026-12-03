@@ -1,6 +1,6 @@
 {
   "name": "@kimetron/core",
-  "version": "1.4.0",
+  "version": "1.8.0",
   "license": "MIT",
   "description": "World-coordinate canvas engine — core model and geometry (framework-agnostic).",
   "type": "module",

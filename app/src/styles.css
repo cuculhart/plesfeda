@@ -200,7 +200,8 @@ body,
 }
 
 .task-break,
-.task-delete {
+.task-delete,
+.task-memo {
 	position: absolute;
 	width: 18px;
 	height: 18px;
@@ -220,6 +221,11 @@ body,
 	bottom: -8px;
 }
 
+.task-memo {
+	left: 4px;
+	bottom: -8px;
+}
+
 .task-delete {
 	right: -7px;
 	top: -7px;
@@ -230,12 +236,70 @@ body,
 .task-node.selected .task-break,
 .task-node.open .task-break,
 .task-node:hover .task-delete,
-.task-node.selected .task-delete {
+.task-node.selected .task-delete,
+.task-node:hover .task-memo,
+.task-node.selected .task-memo,
+.task-memo.has-memo {
 	opacity: 1;
 }
 
 .task-node.open .task-break {
 	background: var(--node-border);
+}
+
+.task-memo.has-memo {
+	background: var(--node-border);
+}
+
+/* ---- minimap + zoom controls ---- */
+
+.minimap {
+	position: absolute;
+	right: 12px;
+	bottom: 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	z-index: 40;
+}
+
+/* the engine sheet positions .ki-minimap absolutely — inside the app
+   overlay it sits in the column under the zoom row instead */
+.minimap .ki-minimap {
+	position: relative;
+	right: auto;
+	bottom: auto;
+	border-color: var(--panel-border);
+	background: var(--panel);
+}
+
+.minimap-zoom {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 4px;
+}
+
+.minimap-zoom button {
+	padding: 2px 7px;
+	font-size: 11px;
+	border: 1px solid var(--btn-border);
+	border-radius: 5px;
+	background: var(--btn);
+	color: var(--text);
+	cursor: pointer;
+}
+
+.minimap-zoom button:hover {
+	background: var(--btn-hover);
+}
+
+.minimap-pct {
+	min-width: 38px;
+	text-align: center;
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+	color: var(--sub);
 }
 
 /* ---- slot nodes (breakdown input) ---- */
@@ -577,6 +641,10 @@ body,
 		page-break-after: auto;
 	}
 
+	.minimap {
+		display: none;
+	}
+
 	/* holiday-toggle hint is meaningless on paper */
 	.gantt-head .g-hint {
 		display: none;
@@ -704,6 +772,27 @@ body,
 	padding: 8px;
 	font-family: ui-monospace, Consolas, monospace;
 	font-size: 11px;
+	background: var(--btn);
+	color: var(--text);
+	border: 1px solid var(--panel-border);
+	border-radius: 6px;
+	resize: vertical;
+}
+
+.modal.memo {
+	width: min(440px, 92vw);
+}
+
+.modal .memo-text {
+	display: block;
+	box-sizing: border-box;
+	width: 100%;
+	height: 140px;
+	margin: 0 0 14px;
+	padding: 8px;
+	font: inherit;
+	font-size: 13px;
+	line-height: 1.5;
 	background: var(--btn);
 	color: var(--text);
 	border: 1px solid var(--panel-border);

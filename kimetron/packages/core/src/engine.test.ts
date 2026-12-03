@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  addObject,
+  contentBounds,
   createDocument,
   deserializeDoc,
   edgeAxis,
@@ -1390,5 +1392,274 @@ describe('spatial index (v1.3)', () => {
     // the +x corner of a 45°-rotated 20×20 reaches x ≈ 10 + 14.14
     expect(e.objectAt(e.worldToScreen({ x: 24, y: 10 }))?.id).toBe('r')
     expect(e.objectAt(e.worldToScreen({ x: 200, y: 200 }))).toBe(null)
+  })
+})
+
+describe('shape vertex editing (P48)', () => {
+  const cfg = {
+    units: 'mm' as const,
+    origin: 'bottom-left' as const,
+    grid: { size: 10, snap: true },
+  }
+  const line: WorldObject = {
+    id: 'l',
+    kind: 'line',
+    x: 0,
+    y: 0,
+    w: 40,
+    h: 30,
+    // no points → default chord (0,0)→(1,1)
+  }
+  const curve: WorldObject = {
+    id: 'c',
+    kind: 'curve',
+    x: 0,
+    y: 0,
+    w: 40,
+    h: 20,
+    shape: {
+      points: [
+        { fx: 0, fy: 0.5 },
+        { fx: 0.5, fy: 1 },
+        { fx: 1, fy: 0.5 },
+      ],
+    },
+  }
+  const make = (objs: WorldObject[]) => {
+    const e = new Engine(cfg, objs)
+    e.viewport = { x: 0, y: 500, zoom: 1 }
+    return e
+  }
+
+  it('setShapePoint re-normalizes bbox and anchors', () => {
+    const e = make([line])
+    // drag anchor 0 to (-10,-10): bbox grows, anchor1 stays at fx=fy=1
+    const next = e.doc.objects[0]
+    e.startVertexMove({ x: 0, y: 0 }, 'l', 0)
+    e.pointerMove(e.worldToScreen({ x: -8, y: -8 })) // snaps to (-10,-10)
+    e.pointerUp()
+    const o = e.doc.objects[0]
+    expect(o).toMatchObject({ x: -10, y: -10, w: 50, h: 40 })
+    expect(o.shape?.points).toEqual([
+      { fx: 0, fy: 0 },
+      { fx: 1, fy: 1 },
+    ])
+    expect(next).not.toBe(o)
+  })
+
+  it('live preview patches the doc silently; pointerUp commits once', () => {
+    const e = make([line])
+    let emitted = 0
+    e.onDocChange(() => emitted++)
+    e.startVertexMove({ x: 0, y: 0 }, 'l', 1)
+    e.pointerMove(e.worldToScreen({ x: 55, y: 35 })) // snaps to (60,40)? → (50,40)
+    // during the gesture the doc is already patched (renderers follow),
+    // but no history entry / docListener fires yet
+    expect(emitted).toBe(0)
+    expect(e.doc.objects[0].w).toBeGreaterThan(40)
+    e.pointerUp()
+    expect(emitted).toBe(1)
+    expect(e.vertex).toBeNull()
+    expect(e.mode).toBe('idle')
+    // one undo restores the whole gesture
+    e.undo()
+    expect(e.doc.objects[0]).toMatchObject({ x: 0, y: 0, w: 40, h: 30 })
+  })
+
+  it('collapses a fully degenerate axis to fraction 0.5', () => {
+    const e = make([line])
+    e.startVertexMove({ x: 0, y: 0 }, 'l', 1)
+    e.pointerMove(e.worldToScreen({ x: -2, y: -2 })) // snaps to (0,0)
+    e.pointerUp()
+    const o = e.doc.objects[0]
+    // snapped -0 may survive — normalize before comparing
+    expect([o.x + 0, o.y + 0, o.w + 0, o.h + 0]).toEqual([0, 0, 0, 0])
+    expect(o.shape?.points).toEqual([
+      { fx: 0.5, fy: 0.5 },
+      { fx: 0.5, fy: 0.5 },
+    ])
+  })
+
+  it('ignores out-of-range indices and non-shape kinds', () => {
+    const e = make([line, { id: 'r', kind: 'rect', x: 0, y: 0, w: 10, h: 10 }])
+    e.startVertexMove({ x: 0, y: 0 }, 'l', 5)
+    expect(e.mode).toBe('idle')
+    e.startVertexMove({ x: 0, y: 0 }, 'r', 0)
+    expect(e.mode).toBe('idle')
+  })
+
+  it('insertShapeVertex adds an anchor on the nearest segment', () => {
+    const e = make([curve])
+    e.setSelection(['c'])
+    // dblclick near the first segment midpoint (world 10,15)
+    expect(e.insertShapeVertex(e.worldToScreen({ x: 10, y: 15 }))).toBe(true)
+    const pts = e.doc.objects[0].shape!.points!
+    expect(pts).toHaveLength(4)
+    // bbox re-normalizes to (0,10)-(40,20) — inserted world (10,15)
+    // lands at fx=0.25, fy=0.5
+    expect(pts[1].fx).toBeCloseTo(0.25)
+    expect(pts[1].fy).toBeCloseTo(0.5)
+    // far from the outline → no insert
+    expect(e.insertShapeVertex(e.worldToScreen({ x: 200, y: 200 }))).toBe(false)
+    // a 'line' keeps its two-anchor contract
+    const el = make([line])
+    el.setSelection(['l'])
+    expect(el.insertShapeVertex(el.worldToScreen({ x: 20, y: 15 }))).toBe(false)
+  })
+
+  it('deleteShapeVertex removes an anchor, honoring the minimum', () => {
+    const e = make([curve])
+    e.deleteShapeVertex('c', 1)
+    const o = e.doc.objects[0]
+    expect(o.shape!.points).toHaveLength(2)
+    // bbox shrinks to the remaining anchors (10,10)-(40,10) → degenerate h
+    expect(o).toMatchObject({ x: 0, y: 10, w: 40, h: 0 })
+    // curve at the 2-anchor minimum refuses further deletion
+    e.deleteShapeVertex('c', 0)
+    expect(e.doc.objects[0].shape!.points).toHaveLength(2)
+  })
+})
+
+describe('multi-point shape draw (P49) and resizeAspect', () => {
+  const e = () => new Engine({ units: 'mm', origin: 'top-left', grid: { size: 5, snap: true } })
+  const click = (en: Engine, x: number, y: number) => {
+    en.pointerDown(en.worldToScreen({ x, y }))
+    en.pointerUp()
+  }
+
+  it('click chain builds a curve object with normalized anchors', () => {
+    const en = e()
+    en.startShapeDraw('curve')
+    click(en, 10, 10)
+    click(en, 20, 30)
+    click(en, 40, 10)
+    expect(en.mode).toBe('shape') // click chain survives pointerUp
+    const o = en.commitShapeDraw('c1')
+    expect(o).not.toBeNull()
+    expect(o).toMatchObject({ id: 'c1', kind: 'curve', x: 10, y: 10, w: 30, h: 20 })
+    expect(o!.shape!.points!.map((p) => [p.fx, p.fy])).toEqual([
+      [0, 0],
+      [expect.closeTo(1 / 3), 1],
+      [1, 0],
+    ])
+    expect(en.selectedIds.has('c1')).toBe(true)
+    expect(en.mode).toBe('idle')
+  })
+
+  it('commit with <2 points discards; cancel aborts', () => {
+    const en = e()
+    en.startShapeDraw()
+    click(en, 5, 5)
+    expect(en.commitShapeDraw('x')).toBeNull()
+    en.startShapeDraw()
+    click(en, 0, 0)
+    click(en, 5, 5)
+    en.cancelShapeDraw()
+    expect(en.shapeDraw).toBeNull()
+    expect(en.doc.objects).toHaveLength(0)
+  })
+
+  it('resizeAspect constrains corner drags to the h/w ratio', () => {
+    const en = e()
+    en.doc.objects.push({ id: 'im', kind: 'image', x: 0, y: 0, w: 20, h: 10 })
+    en.resizeAspect = (o) => (o.id === 'im' ? 0.5 : null)
+    en.startResize(en.worldToScreen({ x: 20, y: 10 }), 'im', { x: 1, y: 1 })
+    // grid snap off → free pointer; drag far right, aspect pulls h
+    en.doc.grid.snap = false
+    en.pointerMove(en.worldToScreen({ x: 60, y: 15 }))
+    expect(en.resize!.rect.w).toBeCloseTo(60)
+    expect(en.resize!.rect.h).toBeCloseTo(30)
+    en.pointerUp()
+  })
+})
+
+describe('viewport write API (P50)', () => {
+  const make = (origin: 'top-left' | 'bottom-left' = 'top-left') => {
+    const e = new Engine({ units: 'px', origin })
+    e.viewport = { x: 0, y: 0, zoom: 1 }
+    return e
+  }
+
+  it('setViewport merges, clamps zoom and emits only on change', () => {
+    const e = make()
+    let n = 0
+    e.subscribe(() => n++)
+    e.setViewport({ x: 10 })
+    expect(e.viewport).toEqual({ x: 10, y: 0, zoom: 1 })
+    expect(n).toBe(1)
+    e.setViewport({ x: 10, y: 0 })
+    expect(n).toBe(1) // no-op
+    e.setViewport({ zoom: 1e9 })
+    expect(e.viewport.zoom).toBe(50)
+    e.setViewport({ zoom: 0 })
+    expect(e.viewport.zoom).toBe(0.02)
+  })
+
+  it('zoomTo keeps the world point under the anchor fixed', () => {
+    for (const origin of ['top-left', 'bottom-left'] as const) {
+      const e = make(origin)
+      e.viewport = { x: 40, y: 300, zoom: 0.8 }
+      const anchor = { x: 200, y: 150 }
+      const before = e.screenToWorld(anchor)
+      e.zoomTo(1.6, anchor)
+      expect(e.viewport.zoom).toBeCloseTo(1.6, 9)
+      const after = e.worldToScreen(before)
+      expect(after.x).toBeCloseTo(anchor.x, 9)
+      expect(after.y).toBeCloseTo(anchor.y, 9)
+    }
+  })
+
+  it('fitBounds centers and fits with padding', () => {
+    for (const origin of ['top-left', 'bottom-left'] as const) {
+      const e = make(origin)
+      e.fitBounds({ x: 100, y: 50, w: 200, h: 100 }, { w: 400, h: 300 })
+      expect(e.viewport.zoom).toBeCloseTo(Math.min(2, 3) * 0.9, 9)
+      const c = e.worldToScreen({ x: 200, y: 100 })
+      expect(c.x).toBeCloseTo(200, 9)
+      expect(c.y).toBeCloseTo(150, 9)
+    }
+  })
+
+  it('fitBounds ignores degenerate input', () => {
+    const e = make()
+    const vp = { ...e.viewport }
+    e.fitBounds({ x: 0, y: 0, w: 0, h: 0 }, { w: 400, h: 300 })
+    e.fitBounds({ x: 0, y: 0, w: 10, h: 10 }, { w: 0, h: 0 })
+    expect(e.viewport).toEqual(vp)
+  })
+
+  it('contentBounds unions object AABBs and honors filter', () => {
+    let doc = createDocument({ units: 'px' })
+    doc = addObject(doc, { id: 'a', kind: 'rect', x: 0, y: 0, w: 10, h: 10 })
+    doc = addObject(doc, { id: 'b', kind: 'rect', x: 100, y: -20, w: 10, h: 10 })
+    doc = addObject(doc, { id: 'c', kind: 'slot', x: 50, y: 50, w: 5, h: 5 })
+    expect(contentBounds(doc)).toEqual({ x: 0, y: -20, w: 110, h: 75 })
+    expect(contentBounds(doc, (o) => o.kind === 'rect')).toEqual({
+      x: 0,
+      y: -20,
+      w: 110,
+      h: 30,
+    })
+    expect(contentBounds(doc, () => false)).toBeNull()
+    expect(contentBounds(createDocument())).toBeNull()
+  })
+
+  it('contentBounds uses the rotated footprint', () => {
+    let doc = createDocument()
+    doc = addObject(doc, {
+      id: 'r',
+      kind: 'rect',
+      x: 0,
+      y: 0,
+      w: 40,
+      h: 10,
+      rot: 90,
+    })
+    // bbox center (20,5); rotating 40×10 by 90° → 10×40 AABB
+    const b = contentBounds(doc)!
+    expect(b.x).toBeCloseTo(15, 9)
+    expect(b.y).toBeCloseTo(-15, 9)
+    expect(b.w).toBeCloseTo(10, 9)
+    expect(b.h).toBeCloseTo(40, 9)
   })
 })

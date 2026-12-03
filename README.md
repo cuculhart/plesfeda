@@ -73,6 +73,23 @@ Ghosts never persist into data — they materialize only when confirmed.
 - **Rollup:** leaf nodes are entered by hand; a node with children shows the recursive
   sum of its subtree. The root therefore shows the total effort of the structure.
 
+## Task memos
+
+- Every task can carry a multiline **memo** — for context that doesn't fit in
+  the name (assumptions, caveats, remarks). The ✎ button at the card's lower
+  left opens an editor modal.
+- Cards with a memo keep the ✎ button visible, so you can tell at a glance.
+- Memos persist in the saved JSON and ride along in the `Notes` column
+  (last column) of TSV/CSV exports; hovering a task name in the Gantt view
+  shows it as a tooltip too.
+
+## Navigation
+
+- A **minimap** at the lower right shows every task and the current viewport
+  frame. Click or drag it to move the view (input slots are excluded).
+- `−` / `＋` / `Fit` / `100%` buttons above the map zoom the board, with the
+  current zoom level always shown. The minimap is hidden when printing.
+
 ## Dependencies & schedule (PERT/CPM)
 
 - A task can declare predecessor tasks (finish-to-start). Select a task, press
@@ -102,7 +119,8 @@ in, so nothing needs Plesfeda's calendar to read them:
 - **TSV copy / CSV save** (UTF-8 BOM) — paste into Google Sheets, Excel, or any
   table; WBS codes, levels, effort rollups, start/finish, predecessors, critical
   flags, plus empty tracking columns (Assignee/Status/Progress/ActualStart/
-  ActualFinish) so the pasted sheet doubles as a progress tracker
+  ActualFinish) and a `Notes` memo column, so the pasted sheet doubles as a
+  progress tracker
 - **Issue-tracker TSV** — paste straight into a tracker tool's bulk issue
   registration (subject / start / due / estimated hours)
 - **Mermaid `gantt`** — drop into GitHub, Notion, or docs; sections, `after`
@@ -117,7 +135,7 @@ table.
 
 ## Tech stack
 
-React + TypeScript + Vite + [@xyflow/react](https://github.com/xyflow/xyflow).
+React + TypeScript + Vite + [Kimetron Isle](https://github.com/cuculhart/kimetron).
 All-local: browser storage plus JSON file export/import. Nothing is uploaded.
 
 ```bash

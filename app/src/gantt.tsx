@@ -308,7 +308,11 @@ export function GanttView({
 					const crit = sched.critical.has(r.task.id)
 					const isMile = r.leaf && ef - es <= 0
 					return [
-						<div key={`l-${r.task.id}`} className="g-label">
+						<div
+							key={`l-${r.task.id}`}
+							className="g-label"
+							title={r.task.memo || undefined}
+						>
 							<span className="g-code">{r.code}</span>
 							{r.task.name || 'task'}
 						</div>,

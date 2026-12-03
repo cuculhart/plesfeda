@@ -1,5 +1,5 @@
 import type { Edge, EdgeMarker, EdgeRoute, Engine, Origin, Port, Pt, ResizeDir, WorldObject } from '@kimetron/core'
-import { arcAngles, arcPoint, edgeAxis, edgeEndpoints, edgeGeom, edgeOutwardDirs, formatLength, objPoint, shapeAnchors, unitToPx, type RouteAxis } from '@kimetron/core'
+import { arcAngles, arcPoint, edgeAxis, edgeEndpoints, edgeGeom, edgeOutwardDirs, formatLength, objCenter, objPoint, rotPt, shapeAnchors, unitToPx, type RouteAxis } from '@kimetron/core'
 
 export interface Frame {
   left: number
@@ -237,6 +237,25 @@ export function handlePointsFor(engine: Engine, o: WorldObject): HandlePoint[] {
   return handlePoints(f).map((h) => {
     const p = rotScreen({ x: h.x, y: h.y }, c, f.rot ?? 0)
     return { dir: h.dir, x: p.x, y: p.y, cursor: cursorForAngle(p.x - c.x, p.y - c.y) }
+  })
+}
+
+/** Screen-space vertex handles for a shape object — one grip per
+    shape anchor (line/curve/polygon). Rotation-aware. Empty for
+    kinds without anchors (ellipse/arc) and for locked objects. */
+export function vertexHandlePoints(
+  engine: Engine,
+  o: WorldObject,
+): { index: number; x: number; y: number }[] {
+  if (o.locked) return []
+  const anchors = shapeAnchors(o)
+  if (anchors.length === 0) return []
+  const c = objCenter(o)
+  return anchors.map((p, i) => {
+    const w0 = objPoint(o, p.fx, p.fy)
+    const w = o.rot ? rotPt(w0, c, o.rot) : w0
+    const s = engine.worldToScreen(w)
+    return { index: i, x: s.x, y: s.y }
   })
 }
 
@@ -584,13 +603,18 @@ export interface EdgeMarkerDef {
   id: string
   kind: EdgeMarker
   color: string
+  /** Stroke width (screen px) of the carrier path — caps scale up
+      with it so thick strokes don't swallow the marker. */
+  strokeW?: number
 }
 
 export function edgeMarkerDefs(engine: Engine, e: Edge): EdgeMarkerDef[] {
   const color = engine.selectedIds.has(e.id) ? SEL_COLOR : (e.style?.color ?? EDGE_LINE)
   const defs: EdgeMarkerDef[] = []
-  if (e.markerStart) defs.push({ id: markerId(e, 'start'), kind: e.markerStart, color })
-  if (e.markerEnd) defs.push({ id: markerId(e, 'end'), kind: e.markerEnd, color })
+  if (e.markerStart)
+    defs.push({ id: markerId(e, 'start'), kind: e.markerStart, color, strokeW: e.style?.width })
+  if (e.markerEnd)
+    defs.push({ id: markerId(e, 'end'), kind: e.markerEnd, color, strokeW: e.style?.width })
   return defs
 }
 
@@ -601,9 +625,9 @@ export function shapeCapMarkerDefs(engine: Engine, o: WorldObject): EdgeMarkerDe
     : (o.style?.stroke ?? SHAPE_LINE)
   const defs: EdgeMarkerDef[] = []
   if (o.style?.capStart)
-    defs.push({ id: shapeCapMarkerId(o, 's'), kind: o.style.capStart, color })
+    defs.push({ id: shapeCapMarkerId(o, 's'), kind: o.style.capStart, color, strokeW: o.style?.width })
   if (o.style?.capEnd)
-    defs.push({ id: shapeCapMarkerId(o, 'e'), kind: o.style.capEnd, color })
+    defs.push({ id: shapeCapMarkerId(o, 'e'), kind: o.style.capEnd, color, strokeW: o.style?.width })
   return defs
 }
 
@@ -627,6 +651,9 @@ export function injectStyles(): void {
 .ki-rot[hidden] { display: none; }
 .ki-bend { position: absolute; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; background: #fff; border: 1.5px solid var(--ki-sel, #3a7bd5); border-radius: 2px; box-sizing: border-box; z-index: 10; }
 .ki-bend[hidden] { display: none; }
+.ki-vtxs { position: absolute; inset: 0; pointer-events: none; z-index: 11; }
+.ki-vtx { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; background: #fff; border: 1.5px solid var(--ki-sel, #3a7bd5); border-radius: 2px; box-sizing: border-box; cursor: move; pointer-events: auto; }
+.ki-vtx:hover { background: var(--ki-sel, #3a7bd5); }
 .ki-guides { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 .ki-guide { position: absolute; background: var(--ki-guide, #e0393e); }
 .ki-guide-v { top: 0; bottom: 0; width: 1px; }
@@ -646,6 +673,10 @@ export function injectStyles(): void {
 .ki-shape { fill: none; }
 .ki-page { position: absolute; left: 0; top: 0; background: var(--ki-page, #fff); border: 1px solid var(--ki-page-border, #b8c4d0); box-shadow: 0 1px 4px rgba(0,0,0,0.08); z-index: 0; pointer-events: none; }
 .ki-hud { position: absolute; top: 8px; right: 8px; padding: 2px 8px; font: 11px/1.4 ui-monospace, monospace; background: rgba(28,39,51,0.85); color: #fff; border-radius: 4px; pointer-events: none; z-index: 20; }
+.ki-minimap { position: absolute; right: 12px; bottom: 12px; width: 180px; height: 120px; border: 1px solid var(--ki-edge, #7d8fa3); border-radius: 4px; background: var(--ki-panel, rgba(255, 255, 255, 0.85)); overflow: hidden; cursor: crosshair; touch-action: none; user-select: none; z-index: 30; }
+.ki-minimap svg { display: block; width: 100%; height: 100%; }
+.ki-minimap-obj { fill: var(--ki-minimap-obj, #9fb0c0); }
+.ki-minimap-view { fill: var(--ki-minimap-view, rgba(58, 123, 213, 0.10)); stroke: var(--ki-minimap-view-line, #3a7bd5); stroke-width: 1.5; }
 `
   document.head.appendChild(el)
 }

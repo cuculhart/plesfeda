@@ -46,6 +46,8 @@ const ja: Record<string, string> = {
 	'Vertical': '縦（上→下）',
 	'Horizontal': '横（左→右）',
 	'+ child': '＋ child',
+	'Memo': 'メモ',
+	'Fit': '全体表示',
 	'Effort': '工数',
 	'Σ children': '子の合計',
 	'task': 'task',

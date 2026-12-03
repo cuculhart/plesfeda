@@ -2,7 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { Engine, isShapeKind, renderOrder } from '@kimetron/core'
 import type { Doc, WorldConfig, WorldObject } from '@kimetron/core'
-import { attachInput, bendHandlePoint, DOUBLE_INNER, doubleWidths, EDGE_LINE, edgeAttrs, edgeMarkerDefs, gridBackground, handlePointsFor, hudText, injectStyles, marqueeFrame, objectFrame, pageFrame, portPoints, rotateHandlePoint, routePathD, shapeAttrs, shapeCapMarkerDefs } from '@kimetron/dom'
+import { attachInput, bendHandlePoint, DOUBLE_INNER, doubleWidths, EDGE_LINE, edgeAttrs, edgeMarkerDefs, gridBackground, handlePointsFor, hudText, injectStyles, marqueeFrame, objectFrame, pageFrame, portPoints, rotateHandlePoint, routePathD, shapeAttrs, shapeCapMarkerDefs, vertexHandlePoints } from '@kimetron/dom'
 
 export function useEngine(cfg?: WorldConfig): Engine {
   const ref = useRef<Engine | null>(null)
@@ -20,6 +20,11 @@ export function useEngineVersion(engine: Engine): number {
 export interface IsleCanvasProps {
   engine: Engine
   renderObject?: (o: WorldObject) => ReactNode
+  /** Objects failing this predicate are skipped entirely — no frame
+      div, no shape svg, no ports (viewport culling). Unlike
+      renderObject (which only governs a node's inner content), a
+      rejected object produces no DOM at all. */
+  objectFilter?: (o: WorldObject) => boolean
   onDocChange?: (doc: Doc) => void
   onSelectionChange?: (ids: ReadonlySet<string>) => void
   autoOrigin?: boolean
@@ -30,6 +35,7 @@ export interface IsleCanvasProps {
 export function IsleCanvas({
   engine,
   renderObject,
+  objectFilter,
   onDocChange,
   onSelectionChange,
   autoOrigin = true,
@@ -64,6 +70,9 @@ export function IsleCanvas({
   const page = pageFrame(engine)
   const hud = hudText(engine)
   const connectPreview = engine.connectPreview()
+  const objects = objectFilter
+    ? engine.doc.objects.filter(objectFilter)
+    : engine.doc.objects
   const selObj =
     engine.selectedIds.size === 1
       ? engine.doc.objects.find((o) => engine.selectedIds.has(o.id))
@@ -71,6 +80,7 @@ export function IsleCanvas({
   const handles = selObj ? handlePointsFor(engine, selObj) : []
   const rotHandle = selObj ? rotateHandlePoint(engine, selObj) : null
   const bendHandle = bendHandlePoint(engine)
+  const vtxHandles = selObj ? vertexHandlePoints(engine, selObj) : []
 
   return (
     <div
@@ -145,7 +155,7 @@ export function IsleCanvas({
           />
         )}
       </svg>
-      {renderOrder(engine.doc.objects).map((o) => {
+      {renderOrder(objects).map((o) => {
         const f = objectFrame(engine, o)
         const sel = engine.selectedIds.has(o.id)
         const shape = isShapeKind(o.kind) ? shapeAttrs(engine, o) : null
@@ -170,11 +180,24 @@ export function IsleCanvas({
                 : {
                     background: o.style?.fill,
                     borderColor: sel ? undefined : o.style?.stroke,
+                    borderWidth: o.style?.width ?? 1,
+                    borderStyle: o.style?.dash
+                      ? o.style.dash[0] <= 2
+                        ? 'dotted'
+                        : 'dashed'
+                      : undefined,
                   }),
             }}
           >
             {shape ? (
-              <svg className="ki-shape-svg" width={f.width} height={f.height}>
+              // a 0-size <svg> disables rendering entirely — overflow:visible
+              // cannot rescue it — so degenerate shapes (a line resized to
+              // zero height) need a nonzero viewport for their chord to paint
+              <svg
+                className="ki-shape-svg"
+                width={Math.max(1, f.width)}
+                height={Math.max(1, f.height)}
+              >
                 <defs>
                   {shapeCapMarkerDefs(engine, o).map((m) => (
                     <marker
@@ -224,7 +247,7 @@ export function IsleCanvas({
         )
       })}
       <div className="ki-ports">
-        {engine.doc.objects.flatMap((o) =>
+        {objects.flatMap((o) =>
           portPoints(engine, o).map(({ port, x, y }) => (
             <div
               key={`${o.id}:${port.id}`}
@@ -274,6 +297,17 @@ export function IsleCanvas({
           }}
         />
       )}
+      <div className="ki-vtxs">
+        {vtxHandles.map((v) => (
+          <div
+            key={v.index}
+            className="ki-vtx"
+            data-ki-vtx={v.index}
+            data-ki-obj={selObj?.id}
+            style={{ transform: `translate(${v.x}px, ${v.y}px)` }}
+          />
+        ))}
+      </div>
       {marquee && (
         <div
           className="ki-marquee"

@@ -84,6 +84,16 @@ export function TaskCard({ data, selected }: { data: TaskData; selected: boolean
 				</div>
 			)}
 			<button
+				className={`task-memo nodrag nopan${task.memo ? ' has-memo' : ''}`}
+				title={board.t('Memo')}
+				onClick={(e) => {
+					e.stopPropagation()
+					board.openMemo(task.id)
+				}}
+			>
+				✎
+			</button>
+			<button
 				className="task-break nodrag nopan"
 				title={board.t('Breakdown')}
 				onClick={(e) => {

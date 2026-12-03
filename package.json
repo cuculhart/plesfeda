@@ -1,7 +1,7 @@
 {
   "name": "plesfeda",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Plesfeda — a board for building real Work Breakdown Structures. Breakdown first, schedule later.",
   "type": "module",
   "workspaces": [
